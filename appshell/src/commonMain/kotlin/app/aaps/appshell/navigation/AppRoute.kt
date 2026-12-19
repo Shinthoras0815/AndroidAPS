@@ -81,10 +81,16 @@ sealed class AppRoute(val route: String) {
     data object ExtendedBolusDialog : AppRoute("extended_bolus_dialog")
     data object WizardDialog : AppRoute("wizard_dialog?carbs={carbs}&notes={notes}") {
 
+        /**
+         * The notes are encoded, because they can be any text: a food name, or text sent by another
+         * app. Without it, a `&`, `#`, `%` or `?` in them cut the notes short or added a parameter
+         * of its own, for example a second `carbs`. Navigation decodes the value again, so the
+         * screen still gets the original text.
+         */
         fun createRoute(carbs: Int? = null, notes: String? = null): String {
             val params = buildList {
                 carbs?.let { add("carbs=$it") }
-                notes?.let { add("notes=$it") }
+                notes?.let { add("notes=${encodeRouteParam(it)}") }
             }
             return if (params.isEmpty()) "wizard_dialog"
             else "wizard_dialog?${params.joinToString("&")}"

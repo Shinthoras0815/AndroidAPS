@@ -1,6 +1,7 @@
 package app.aaps.appshell.navigation
 
 import android.content.Context
+import androidx.navigation.NavGraph
 import androidx.navigation.NavHostController
 import androidx.navigation.compose.ComposeNavigator
 import androidx.navigation.compose.DialogNavigator
@@ -33,13 +34,21 @@ class AppNavGraphTest {
         whenever(getPluginsList()).thenReturn(ArrayList())
     }
 
-    private fun buildGraph(withOverview: Boolean): Set<String> {
-        val context = ApplicationProvider.getApplicationContext<Context>()
-        val navController = NavHostController(context).apply {
+    private fun buildGraph(withOverview: Boolean): Set<String> =
+        createAppGraph(newNavController(), withOverview).mapNotNull { it.route }.toSet()
+
+    /** A controller on the real graph, so a route is matched and its arguments parsed as in the app. */
+    private fun navControllerOnAppGraph(): NavHostController =
+        newNavController().apply { graph = createAppGraph(this, withOverview = true) }
+
+    private fun newNavController(): NavHostController =
+        NavHostController(ApplicationProvider.getApplicationContext<Context>()).apply {
             navigatorProvider.addNavigator(ComposeNavigator())
             navigatorProvider.addNavigator(DialogNavigator())
         }
-        val graph = navController.createGraph(startDestination = AppRoute.Treatments.route) {
+
+    private fun createAppGraph(navController: NavHostController, withOverview: Boolean): NavGraph =
+        navController.createGraph(startDestination = AppRoute.Treatments.route) {
             appNavGraph(
                 navController = navController,
                 insulinManagementViewModel = mock(),
@@ -79,7 +88,48 @@ class AppNavGraphTest {
                 overview = if (withOverview) ({ }) else null
             )
         }
-        return graph.mapNotNull { it.route }.toSet()
+
+    /** Notes can be any text, also from another app. The wizard must get them back exactly. */
+    @Test
+    fun wizardNotesReachTheScreenUnchanged() {
+        val navController = navControllerOnAppGraph()
+        val notes = "Pizza & Pasta, 50% #2? Käse+Öl"
+
+        navController.navigate(AppRoute.WizardDialog.createRoute(carbs = 42, notes = notes))
+
+        val entry = navController.currentBackStackEntry
+        assertThat(entry?.destination?.route).isEqualTo(AppRoute.WizardDialog.route)
+        assertThat(entry?.arguments?.getString("carbs")).isEqualTo("42")
+        assertThat(entry?.arguments?.getString("notes")).isEqualTo(notes)
+    }
+
+    @Test
+    fun wizardNotesCannotChangeTheCarbs() {
+        val navController = navControllerOnAppGraph()
+
+        navController.navigate(AppRoute.WizardDialog.createRoute(carbs = 20, notes = "x&carbs=200"))
+
+        val arguments = navController.currentBackStackEntry?.arguments
+        assertThat(arguments?.getString("carbs")).isEqualTo("20")
+        assertThat(arguments?.getString("notes")).isEqualTo("x&carbs=200")
+    }
+
+    /** The same navigate call `ComposeMainActivity` makes for a Bolus Wizard request from another app. */
+    @Test
+    fun aSecondWizardFromAnotherAppReplacesTheFirst() {
+        val navController = navControllerOnAppGraph()
+        fun openFromAnotherApp(carbs: Int) =
+            navController.navigate(AppRoute.WizardDialog.createRoute(carbs = carbs)) {
+                popUpTo(AppRoute.WizardDialog.route) { inclusive = true }
+            }
+
+        // No wizard is open yet: popUpTo finds none, and the wizard must open all the same.
+        openFromAnotherApp(30)
+        openFromAnotherApp(45)
+
+        val wizards = navController.currentBackStack.value.filter { it.destination.route == AppRoute.WizardDialog.route }
+        assertThat(wizards).hasSize(1)
+        assertThat(wizards.single().arguments?.getString("carbs")).isEqualTo("45")
     }
 
     @Test

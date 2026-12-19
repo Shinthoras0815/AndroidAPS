@@ -79,6 +79,21 @@
             </intent-filter>
         </activity>
 
+        <!-- Lets another app, for example CarbCam, open the Bolus Wizard with the carbs filled in.
+             Shows nothing itself: it hands the request to ComposeMainActivity and closes. -->
+        <activity
+            android:name="app.aaps.activities.WizardLaunchActivity"
+            android:excludeFromRecents="true"
+            android:exported="true"
+            android:launchMode="singleInstance"
+            android:noHistory="true"
+            android:theme="@android:style/Theme.NoDisplay">
+            <intent-filter>
+                <action android:name="info.nightscout.androidaps.action.OPEN_BOLUS_WIZARD" />
+                <category android:name="android.intent.category.DEFAULT" />
+            </intent-filter>
+        </activity>
+
         <!-- Shown instead of the app when its settings cannot be opened. -->
         <activity
             android:name="app.aaps.settingsstore.SettingsUnreadableActivity"

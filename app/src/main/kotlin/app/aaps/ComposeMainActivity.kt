@@ -37,6 +37,8 @@ import androidx.lifecycle.viewmodel.viewModelFactory
 import androidx.navigation.NavController
 import androidx.navigation.NavHostController
 import androidx.navigation.compose.NavHost
+import app.aaps.activities.ExternalWizardRequest
+import app.aaps.activities.WizardLaunchActivity
 import app.aaps.appshell.AapsAppRoot
 import app.aaps.appshell.navigation.AppRoute
 import app.aaps.appshell.navigation.ElementNavigator
@@ -71,6 +73,7 @@ import app.aaps.core.interfaces.queue.CommandQueue
 import app.aaps.core.interfaces.resources.ResourceHelper
 import app.aaps.core.interfaces.rx.bus.RxBus
 import app.aaps.core.interfaces.rx.events.EventShowDialog
+import app.aaps.core.interfaces.rx.events.EventShowSnackbar
 import app.aaps.core.interfaces.source.DexcomBoyda
 import app.aaps.core.interfaces.sync.NsClient
 import app.aaps.core.interfaces.ui.IconsProvider
@@ -132,7 +135,10 @@ import app.aaps.ui.search.SearchViewModel
 import com.google.firebase.crashlytics.FirebaseCrashlytics
 import dev.zacsweers.metro.Inject
 import io.reactivex.rxjava3.disposables.CompositeDisposable
+import kotlinx.coroutines.channels.Channel
+import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.drop
+import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.launch
 import app.aaps.core.ui.R as CoreUiR
 
@@ -231,6 +237,12 @@ class ComposeMainActivity : MetroAppCompatActivity() {
     }
     private var navController: NavHostController? = null
     private val _autoShowNotifications = mutableStateOf(false)
+
+    /**
+     * Bolus Wizard requests from other apps (see [WizardLaunchActivity]), waiting for the app content.
+     * Only the newest one is kept.
+     */
+    private val externalWizardRequests = Channel<ExternalWizardRequest>(Channel.CONFLATED)
     private val disposable = CompositeDisposable()
 
     override fun onCreate(savedInstanceState: Bundle?) {
@@ -296,8 +308,44 @@ class ComposeMainActivity : MetroAppCompatActivity() {
 
         observePreferences()
 
+        // Only on a new start. A recreate has the old intent again, and would open the wizard a second time.
+        if (savedInstanceState == null) takeExternalWizardRequest(intent)
+
         setContent {
             MainContent()
+        }
+    }
+
+    override fun onNewIntent(intent: Intent) {
+        super.onNewIntent(intent)
+        takeExternalWizardRequest(intent)
+    }
+
+    private fun takeExternalWizardRequest(intent: Intent) {
+        WizardLaunchActivity.forwardedRequest(intent)?.let { externalWizardRequests.trySend(it) }
+    }
+
+    /**
+     * Opens the Bolus Wizard for a request from another app, with the same checks as the Bolus Wizard
+     * button: it must be available on this phone, and the bolus protection must be passed.
+     */
+    private suspend fun openExternalWizard(request: ExternalWizardRequest, navController: NavController) {
+        if (!ElementType.BOLUS_WIZARD.isAvailable(visibilityContext)) {
+            aapsLogger.info(LTag.CORE, "Bolus Wizard request from another app ignored: the wizard is not available on this phone")
+            return
+        }
+        // Wait for the app lock check that runs when the app comes to the front (see refreshOnResume): a new
+        // protection request would cancel it. Stop if it was not passed.
+        if (appLockResult.first { it != null } != ProtectionResult.GRANTED) {
+            aapsLogger.info(LTag.CORE, "Bolus Wizard request from another app ignored: the app lock was not passed")
+            return
+        }
+        navigator(navController).guarded(ElementType.BOLUS_WIZARD.protection) {
+            navController.navigate(AppRoute.WizardDialog.createRoute(carbs = request.carbs, notes = request.notes)) {
+                // A wizard the user left open is replaced, so there is never a second one under this one.
+                popUpTo(AppRoute.WizardDialog.route) { inclusive = true }
+            }
+            rxBus.send(EventShowSnackbar(rh.gs(R.string.external_wizard_check_values), EventShowSnackbar.Type.Warning))
         }
     }
 
@@ -355,6 +403,11 @@ class ComposeMainActivity : MetroAppCompatActivity() {
     private fun AppContent(navController: NavHostController) {
         // Trigger initial refresh when app content first appears (after init completes)
         LaunchedEffect(Unit) { refreshOnResume() }
+
+        // After the refresh above, so that its app lock prompt is already open and is not cancelled.
+        LaunchedEffect(Unit) {
+            for (request in externalWizardRequests) openExternalWizard(request, navController)
+        }
 
         // Track last navigated route as a Crashlytics custom key for crash reports
         DisposableEffect(navController) {
@@ -589,6 +642,12 @@ class ComposeMainActivity : MetroAppCompatActivity() {
 
     private var isProtectionCheckActive = false
 
+    /**
+     * The answer to the last app lock check below, or null while it is open. A Bolus Wizard request from
+     * another app waits for it: a wizard opened on top would hide the "authorization failed" dialog.
+     */
+    private val appLockResult = MutableStateFlow<ProtectionResult?>(null)
+
     private fun refreshOnResume() {
         manageViewModel.refreshState()
         permissionsViewModel.refresh()
@@ -597,8 +656,10 @@ class ComposeMainActivity : MetroAppCompatActivity() {
         }
         if (!isProtectionCheckActive) {
             isProtectionCheckActive = true
+            appLockResult.value = null
             protectionCheck.requestProtection(ProtectionCheck.Protection.APPLICATION) { result ->
                 isProtectionCheckActive = false
+                appLockResult.value = result
                 if (result != ProtectionResult.GRANTED) {
                     mainViewModel.setShowAuthFailedDialog(true)
                 }

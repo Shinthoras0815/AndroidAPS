@@ -140,6 +140,24 @@ class AppRouteTest {
     }
 
     @Test
+    fun wizardDialog_notesAreEncoded() {
+        assertThat(AppRoute.WizardDialog.createRoute(carbs = 42, notes = "Pizza & Pasta"))
+            .isEqualTo("wizard_dialog?carbs=42&notes=Pizza%20%26%20Pasta")
+    }
+
+    @Test
+    fun wizardDialog_notesCannotAddAParameter() {
+        // Notes can be text from another app. They must stay one value, never a second `carbs`.
+        assertThat(AppRoute.WizardDialog.createRoute(carbs = 20, notes = "x&carbs=200"))
+            .isEqualTo("wizard_dialog?carbs=20&notes=x%26carbs%3D200")
+    }
+
+    @Test
+    fun wizardDialog_nonAsciiNotesAreEncodedAsUtf8() {
+        assertThat(AppRoute.WizardDialog.createRoute(notes = "Käse")).isEqualTo("wizard_dialog?notes=K%C3%A4se")
+    }
+
+    @Test
     fun pluginContent_embedsIndex() {
         assertThat(AppRoute.PluginContent.createRoute(7)).isEqualTo("plugin_content/7")
     }
